@@ -20,23 +20,42 @@ st.set_page_config(
     layout="wide"
 )
 
-BANK_ID = os.getenv(
+
+# Read configuration from Streamlit Secrets first,
+# then fall back to local .env variables.
+
+def get_config(key, default=None):
+    try:
+        value = st.secrets.get(key)
+        if value:
+            return value
+    except Exception:
+        pass
+
+    return os.getenv(key, default)
+
+
+BANK_ID = get_config(
     "HINDSIGHT_BANK_ID",
     "feedbackmind-product-feedback"
 )
 
-BASE_URL = os.getenv(
+BASE_URL = get_config(
     "HINDSIGHT_BASE_URL",
     "https://api.hindsight.ai"
 )
 
 MODEL = "openai/gpt-oss-120b"
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-HINDSIGHT_API_KEY = os.getenv("HINDSIGHT_API_KEY")
+GROQ_API_KEY = get_config("GROQ_API_KEY")
+HINDSIGHT_API_KEY = get_config("HINDSIGHT_API_KEY")
 
 if not GROQ_API_KEY or not HINDSIGHT_API_KEY:
-    st.error("Please check your API keys in the .env file.")
+    st.error(
+        "API keys are missing. Please configure "
+        "GROQ_API_KEY and HINDSIGHT_API_KEY "
+        "in Streamlit Cloud Secrets or your local .env file."
+    )
     st.stop()
 
 
