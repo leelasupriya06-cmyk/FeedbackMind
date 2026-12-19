@@ -1,6 +1,4 @@
-
-@'
-# 🧠 FeedbackMind AI
+﻿# 🧠 FeedbackMind AI
 
 ### AI-Powered Customer Feedback Intelligence with Persistent Memory
 
@@ -145,4 +143,3 @@ streamlit run app.py
 **FeedbackMind AI**
 
 Built using Python, Streamlit, Groq and Hindsight.
-'@ | Set-Content README.md -Encoding utf8
