@@ -1,0 +1,6 @@
+streamlit
+hindsight-client
+groq
+pandas
+plotly
+python-dotenv
