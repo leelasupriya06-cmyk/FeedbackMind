@@ -1,14 +1,16 @@
 
 import os
 import json
+import asyncio
+import traceback
 import streamlit as st
+
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from groq import Groq
 from hindsight_client import Hindsight
 
-# --------------------------------------------------
-# CONFIGURATION
-# --------------------------------------------------
+# ================= CONFIGURATION =================
 
 load_dotenv()
 
@@ -23,140 +25,151 @@ BANK_ID = os.getenv(
     "feedbackmind-product-feedback"
 )
 
+BASE_URL = os.getenv(
+    "HINDSIGHT_BASE_URL",
+    "https://api.hindsight.ai"
+)
+
 MODEL = "openai/gpt-oss-120b"
 
-# --------------------------------------------------
-# CLIENT CONNECTIONS
-# --------------------------------------------------
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+HINDSIGHT_API_KEY = os.getenv("HINDSIGHT_API_KEY")
+
+if not GROQ_API_KEY or not HINDSIGHT_API_KEY:
+    st.error("Please check your API keys in the .env file.")
+    st.stop()
+
+
+# ================= GROQ CLIENT =================
 
 @st.cache_resource
-def get_clients():
-    groq = Groq(
-        api_key=os.getenv("GROQ_API_KEY")
-    )
-
-    hindsight = Hindsight(
-        base_url=os.getenv(
-            "HINDSIGHT_BASE_URL",
-            "https://api.hindsight.ai"
-        ),
-        api_key=os.getenv("HINDSIGHT_API_KEY")
-    )
-
-    return groq, hindsight
+def get_groq():
+    return Groq(api_key=GROQ_API_KEY)
 
 
-if not os.getenv("GROQ_API_KEY"):
-    st.error("GROQ_API_KEY is missing from .env")
-    st.stop()
-
-if not os.getenv("HINDSIGHT_API_KEY"):
-    st.error("HINDSIGHT_API_KEY is missing from .env")
-    st.stop()
-
-try:
-    groq, hindsight = get_clients()
-except Exception:
-    st.error(
-        "Could not initialize AI services. "
-        "Please check your API configuration."
-    )
-    st.stop()
+groq = get_groq()
 
 
-# --------------------------------------------------
-# HELPER FUNCTIONS
-# --------------------------------------------------
-
-def call_groq(system_prompt, user_prompt, temperature=0.3):
+def ask_groq(system_prompt, user_prompt):
 
     response = groq.chat.completions.create(
         model=MODEL,
         messages=[
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": user_prompt
-            }
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
         ],
-        temperature=temperature
+        temperature=0.3
     )
 
-    return response.choices[0].message.content
+    return response.choices[0].message.content or ""
 
 
-def get_memories(query, budget="high"):
+# ================= HINDSIGHT INTEGRATION =================
 
-    result = hindsight.recall(
+executor = ThreadPoolExecutor(max_workers=1)
+
+
+def hindsight_worker(operation, kwargs):
+
+    async def execute():
+
+        client = Hindsight(
+            base_url=BASE_URL,
+            api_key=HINDSIGHT_API_KEY
+        )
+
+        try:
+
+            if operation == "recall":
+
+                result = await client.arecall(**kwargs)
+
+                return [
+                    item.text
+                    for item in result.results
+                    if item.text
+                ]
+
+            elif operation == "retain":
+
+                return await client.aretain(**kwargs)
+
+        finally:
+
+            await client.aclose()
+
+    return asyncio.run(execute())
+
+
+def run_hindsight(operation, **kwargs):
+
+    future = executor.submit(
+        hindsight_worker,
+        operation,
+        kwargs
+    )
+
+    return future.result(timeout=90)
+
+
+def recall_memories(query, budget="high"):
+
+    return run_hindsight(
+        "recall",
         bank_id=BANK_ID,
         query=query,
         budget=budget
     )
 
-    return [
-        item.text
-        for item in result.results
-        if item.text
-    ]
+
+def save_memory(content):
+
+    return run_hindsight(
+        "retain",
+        bank_id=BANK_ID,
+        content=content
+    )
 
 
-def analyze_feedback(customer, feedback, previous):
+# ================= JSON HELPER =================
 
-    system_prompt = """
-    You are FeedbackMind AI, an intelligent customer feedback analyst.
+def extract_json(response):
 
-    Analyze the new customer feedback and historical memories.
+    cleaned = response.strip()
 
-    Identify:
-    1. Sentiment: Positive, Negative or Neutral.
-    2. Main issue.
-    3. Priority: High, Medium or Low.
-    4. Whether the issue is recurring.
-    5. Evidence from previous feedback.
-    6. Recommended action.
+    cleaned = cleaned.replace("```json", "")
+    cleaned = cleaned.replace("```", "").strip()
 
-    Do not invent historical events.
-    Clearly distinguish confirmed evidence from assumptions.
-    """
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
 
-    user_prompt = f"""
-    Customer: {customer or "Anonymous"}
+    if start == -1 or end == -1:
+        raise ValueError("No valid JSON returned by Groq.")
 
-    New feedback:
-    {feedback}
-
-    Previous relevant memories:
-    {previous}
-
-    Provide a clear, structured analysis.
-    """
-
-    return call_groq(system_prompt, user_prompt)
+    return json.loads(cleaned[start:end + 1])
 
 
-# --------------------------------------------------
-# HEADER
-# --------------------------------------------------
+# ================= HEADER =================
 
 st.title("🧠 FeedbackMind AI")
 
-st.caption(
-    "AI-powered customer feedback intelligence "
-    "with persistent memory"
+st.subheader(
+    "AI-Powered Customer Feedback Intelligence"
 )
 
-st.markdown("""
-FeedbackMind remembers previous customer experiences,
-identifies recurring problems and transforms feedback
-into actionable product intelligence.
-""")
+st.caption(
+    "Powered by Groq AI and Hindsight Persistent Memory"
+)
 
-# --------------------------------------------------
-# NAVIGATION
-# --------------------------------------------------
+st.write(
+    "Transform customer feedback into intelligent "
+    "business decisions using AI and persistent memory."
+)
+
+st.divider()
+
+
+# ================= NAVIGATION =================
 
 tab1, tab2, tab3, tab4 = st.tabs([
     "📩 Submit Feedback",
@@ -172,21 +185,20 @@ tab1, tab2, tab3, tab4 = st.tabs([
 
 with tab1:
 
-    st.subheader("Customer Feedback")
+    st.header("📩 Customer Feedback")
 
     customer = st.text_input(
-        "Customer name or ID"
+        "Customer name or ID",
+        placeholder="CUST101"
     )
 
     feedback = st.text_area(
         "Enter customer feedback",
-        placeholder="Tell us about your experience..."
+        placeholder="Tell us about your experience...",
+        height=150
     )
 
-    if st.button(
-        "Analyze Feedback",
-        type="primary"
-    ):
+    if st.button("Analyze Feedback", type="primary"):
 
         if not feedback.strip():
 
@@ -196,54 +208,74 @@ with tab1:
 
             try:
 
-                with st.spinner(
-                    "Retrieving memories and analyzing feedback..."
-                ):
+                with st.spinner("Retrieving previous memories..."):
 
-                    previous_memories = get_memories(
+                    previous = recall_memories(
                         feedback,
                         budget="mid"
                     )
 
-                    previous_text = (
-                        "\n".join(previous_memories)
-                        if previous_memories
-                        else "No previous relevant feedback found."
+                previous_text = (
+                    "\n\n".join(previous)
+                    if previous
+                    else "No previous memories found."
+                )
+
+                with st.spinner("Groq AI analyzing feedback..."):
+
+                    analysis = ask_groq(
+                        """
+                        You are FeedbackMind AI.
+
+                        Analyze customer feedback.
+
+                        Provide:
+                        1. Sentiment
+                        2. Main issue
+                        3. Priority: High, Medium or Low
+                        4. Is this a recurring issue?
+                        5. Comparison with previous memories
+                        6. Recommended action
+
+                        Do not invent historical information.
+                        """,
+                        f"""
+                        Customer: {customer or 'Anonymous'}
+
+                        New feedback:
+                        {feedback}
+
+                        Previous memories:
+                        {previous_text}
+                        """
                     )
 
-                    analysis = analyze_feedback(
-                        customer,
-                        feedback,
-                        previous_text
-                    )
+                with st.spinner("Saving to Hindsight memory..."):
 
-                    # Save the new interaction.
-                    hindsight.retain(
-                        bank_id=BANK_ID,
-                        content=f"""
-                        Customer: {customer or "Anonymous"}
+                    save_memory(
+                        f"""
+                        Customer: {customer or 'Anonymous'}
                         Feedback: {feedback}
                         AI Analysis: {analysis}
                         """
                     )
 
                 st.success(
-                    "Feedback analyzed and saved to Hindsight!"
+                    "Feedback analyzed and saved successfully!"
                 )
 
-                st.markdown("### 🤖 AI Analysis")
+                st.subheader("🤖 AI Analysis")
+                st.markdown(analysis)
 
-                st.write(analysis)
-
-                with st.expander("Previous relevant memories"):
-
+                with st.expander("Previous Memories"):
                     st.write(previous_text)
 
             except Exception as e:
 
-                st.error(
-                    f"Feedback processing failed: {e}"
-                )
+                st.error(f"Feedback processing failed: {e}")
+
+                with st.expander("Technical Details"):
+                    st.code(traceback.format_exc())
 
 
 # ==================================================
@@ -252,72 +284,73 @@ with tab1:
 
 with tab2:
 
-    st.subheader("Product Feedback Insights")
+    st.header("📊 Product Feedback Insights")
 
     question = st.text_input(
         "Ask about customer feedback",
         value="What are the most common customer problems?"
     )
 
-    if st.button("Generate Insights"):
+    if st.button("Generate Insights", type="primary"):
 
         try:
 
-            with st.spinner(
-                "Retrieving memories and generating insights..."
-            ):
+            with st.spinner("Retrieving customer memories..."):
 
-                memories = get_memories(
+                memories = recall_memories(
                     question,
                     budget="high"
                 )
 
-                if not memories:
+            if not memories:
 
-                    st.info(
-                        "No feedback memories found yet. "
-                        "Submit feedback first."
-                    )
+                st.info("No memories found. Submit feedback first.")
 
-                else:
+            else:
 
-                    memory_text = "\n\n".join(
-                        memories[:40]
-                    )
+                with st.spinner("Generating AI insights..."):
 
-                    insights = call_groq(
+                    result = ask_groq(
                         """
                         You are a senior product strategy analyst.
 
-                        Analyze historical customer feedback.
+                        Analyze customer memories.
 
                         Identify:
-                        - Recurring themes
-                        - Customer sentiment patterns
-                        - Unresolved problems
-                        - Product improvement opportunities
-                        - Actionable recommendations
+                        1. Common problems
+                        2. Recurring complaints
+                        3. Sentiment patterns
+                        4. Unresolved issues
+                        5. Product improvements
+                        6. Business recommendations
 
-                        Use evidence from the memories.
-                        Do not invent customer experiences.
+                        Use evidence from memories.
                         """,
                         f"""
                         Question: {question}
 
-                        Historical customer memories:
-                        {memory_text}
+                        Customer memories:
+                        {' '.join(memories[:40])}
                         """
                     )
 
-                    st.markdown("### 📈 AI Insights")
+                st.success(f"Analyzed {len(memories)} memories.")
 
-                    st.write(insights)
+                st.subheader("📈 AI Insights")
+                st.markdown(result)
+
+                with st.expander("Retrieved Memories"):
+
+                    for i, memory in enumerate(memories, 1):
+                        st.markdown(f"**Memory {i}**")
+                        st.write(memory)
 
         except Exception as e:
 
-            st.error(
-                f"Could not generate insights: {e}"
-            )
+            st.error(f"Could not generate insights: {e}")
+
+            with st.expander("Technical Details"):
+                st.code(traceback.format_exc())
 
 
 # ==================================================
@@ -326,53 +359,39 @@ with tab2:
 
 with tab3:
 
-    st.subheader("🧠 Hindsight Memory Timeline")
+    st.header("🧠 Hindsight Memory Timeline")
 
     st.write(
-        "Explore previous customer feedback and "
-        "discover what FeedbackMind remembers."
+        "Explore historical customer experiences "
+        "stored in persistent memory."
     )
 
     timeline_question = st.text_input(
-        "Search remembered customer experiences",
-        value=(
-            "Summarize all previous customer feedback "
-            "and recurring issues"
-        ),
+        "Search remembered experiences",
+        value="Summarize previous customer feedback and recurring issues",
         key="timeline_question"
     )
 
-    if st.button(
-        "Recall Memories",
-        key="recall_timeline"
-    ):
+    if st.button("Recall Memories", type="primary"):
 
         try:
 
-            with st.spinner(
-                "Retrieving memories from Hindsight..."
-            ):
+            with st.spinner("Retrieving Hindsight memories..."):
 
-                timeline = get_memories(
+                memories = recall_memories(
                     timeline_question,
                     budget="high"
                 )
 
-            if timeline:
+            if memories:
 
                 st.success(
-                    f"Retrieved {len(timeline)} relevant memories"
+                    f"Retrieved {len(memories)} memories."
                 )
 
-                for i, memory in enumerate(
-                    timeline,
-                    start=1
-                ):
+                for i, memory in enumerate(memories, 1):
 
-                    with st.expander(
-                        f"Memory {i}",
-                        expanded=True
-                    ):
+                    with st.expander(f"Memory {i}"):
 
                         st.write(memory)
 
@@ -382,9 +401,10 @@ with tab3:
 
         except Exception as e:
 
-            st.error(
-                f"Memory retrieval failed: {e}"
-            )
+            st.error(f"Memory retrieval failed: {e}")
+
+            with st.expander("Technical Details"):
+                st.code(traceback.format_exc())
 
 
 # ==================================================
@@ -393,240 +413,215 @@ with tab3:
 
 with tab4:
 
-    st.subheader("📈 Customer Feedback Analytics")
+    st.header("📈 Customer Feedback Analytics")
 
     st.write(
-        "Understand customer problems through "
-        "persistent AI memory."
+        "Understand customer complaints, sentiment "
+        "and recurring product issues."
     )
 
-    if st.button(
-        "Refresh Analytics",
-        type="primary"
-    ):
+    if st.button("Refresh Analytics", type="primary"):
 
-        st.session_state["refresh_analytics"] = True
+        st.session_state["run_analytics"] = True
 
-    try:
+    if st.session_state.get("run_analytics", False):
 
-        with st.spinner(
-            "Analyzing customer memory..."
-        ):
+        try:
 
-            memories = get_memories(
-                "Customer complaints, positive feedback, "
-                "negative feedback, recurring issues "
-                "and product feedback",
-                budget="high"
-            )
+            with st.spinner("Retrieving customer memories..."):
 
-        if not memories:
-
-            st.info(
-                "No customer memories available. "
-                "Submit feedback first."
-            )
-
-        else:
-
-            all_text = " ".join(memories).lower()
-
-            # ------------------------------------------
-            # KPI METRICS
-            # ------------------------------------------
-
-            st.success(
-                f"Analyzed {len(memories)} recalled memories"
-            )
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Memories Retrieved",
-                len(memories)
-            )
-
-            c2.metric(
-                "Upload Issue Mentions",
-                sum(
-                    "upload" in m.lower()
-                    for m in memories
-                )
-            )
-
-            customer_ids = {
-                customer_id
-                for customer_id in [
-                    "CUST101",
-                    "CUST205",
-                    "CUST301"
-                ]
-                if customer_id.lower() in all_text
-            }
-
-            c3.metric(
-                "Known Customer References",
-                len(customer_ids)
-            )
-
-            st.divider()
-
-            # ------------------------------------------
-            # RECURRING ISSUES
-            # ------------------------------------------
-
-            st.subheader("🔍 Recurring Issues")
-
-            issue_counts = {
-                "Image upload crashes": sum(
-                    "crash" in m.lower()
-                    for m in memories
-                ),
-
-                "Upload compression": sum(
-                    "compression" in m.lower()
-                    for m in memories
-                ),
-
-                "QA testing": sum(
-                    "qa" in m.lower()
-                    for m in memories
-                ),
-
-                "Customer communication": sum(
-                    "communication" in m.lower()
-                    for m in memories
-                ),
-
-                "Crash monitoring": sum(
-                    "monitoring" in m.lower()
-                    for m in memories
-                )
-            }
-
-            st.bar_chart(issue_counts)
-
-            st.divider()
-
-            # ------------------------------------------
-            # AI SENTIMENT ANALYSIS
-            # ------------------------------------------
-
-            st.subheader("😊 AI Sentiment Overview")
-
-            with st.spinner(
-                "Groq is classifying customer sentiment..."
-            ):
-
-                sentiment_response = call_groq(
+                memories = recall_memories(
                     """
-                    You are a customer feedback sentiment classifier.
-
-                    Classify each supplied memory independently.
-
-                    Allowed categories:
-                    Positive, Negative, Neutral.
-
-                    Return ONLY valid JSON:
-                    {
-                      "sentiments": [
-                        {
-                          "memory_index": 0,
-                          "sentiment": "Negative"
-                        }
-                      ]
-                    }
-
-                    Include one result per supplied memory.
-                    Do not invent information.
+                    Customer complaints, positive feedback,
+                    negative feedback, PDF upload failures,
+                    application crashes, recurring issues,
+                    product suggestions and customer experiences.
                     """,
-                    json.dumps(memories[:40]),
-                    temperature=0
+                    budget="high"
                 )
 
-                # Extract JSON if the model adds code fences.
-                cleaned = sentiment_response.strip()
+            if not memories:
 
-                if cleaned.startswith("```"):
+                st.info("No memories available. Submit feedback first.")
 
-                    cleaned = cleaned.split(
-                        "\n",
-                        1
-                    )[1].rsplit(
-                        "```",
-                        1
-                    )[0].strip()
+            else:
 
-                sentiment_data = json.loads(cleaned)
+                all_text = " ".join(memories).lower()
 
-                counts = {
+                # KPI METRICS
+
+                st.subheader("Key Performance Indicators")
+
+                c1, c2, c3 = st.columns(3)
+
+                c1.metric(
+                    "Memories Retrieved",
+                    len(memories)
+                )
+
+                c2.metric(
+                    "Upload Issue Mentions",
+                    sum(
+                        "upload" in m.lower()
+                        for m in memories
+                    )
+                )
+
+                customer_ids = {
+                    cid for cid in [
+                        "CUST101",
+                        "CUST205",
+                        "CUST301"
+                    ]
+                    if cid.lower() in all_text
+                }
+
+                c3.metric(
+                    "Customer References",
+                    len(customer_ids)
+                )
+
+                st.divider()
+
+                # RECURRING ISSUES
+
+                st.subheader("🔍 Recurring Issues")
+
+                issue_counts = {
+                    "PDF Upload": sum(
+                        any(
+                            word in m.lower()
+                            for word in ["pdf", "upload"]
+                        )
+                        for m in memories
+                    ),
+
+                    "Application Crashes": sum(
+                        "crash" in m.lower()
+                        for m in memories
+                    ),
+
+                    "Compression": sum(
+                        "compression" in m.lower()
+                        for m in memories
+                    ),
+
+                    "QA Testing": sum(
+                        "qa" in m.lower()
+                        for m in memories
+                    ),
+
+                    "Monitoring": sum(
+                        "monitoring" in m.lower()
+                        for m in memories
+                    )
+                }
+
+                st.bar_chart(issue_counts)
+
+                st.divider()
+
+                # SENTIMENT ANALYSIS
+
+                st.subheader("😊 AI Sentiment Overview")
+
+                selected_memories = memories[:40]
+
+                sentiment_counts = {
                     "Positive": 0,
                     "Negative": 0,
                     "Neutral": 0
                 }
 
-                for item in sentiment_data["sentiments"]:
+                try:
 
-                    label = item.get("sentiment")
+                    with st.spinner("Groq AI classifying sentiment..."):
 
-                    if label in counts:
+                        sentiment_response = ask_groq(
+                            """
+                            Classify each customer memory.
 
-                        counts[label] += 1
+                            Labels: Positive, Negative, Neutral.
 
-                st.bar_chart(counts)
+                            Return ONLY JSON:
+                            {
+                                "sentiments": [
+                                    {
+                                        "memory_index": 0,
+                                        "sentiment": "Negative"
+                                    }
+                                ]
+                            }
 
-                st.caption(
-                    "Groq-generated sentiment indicators "
-                    "from up to 40 recalled memories."
-                )
+                            Include one result per memory.
+                            Do not return markdown.
+                            """,
+                            json.dumps(selected_memories)
+                        )
 
-            st.divider()
+                        sentiment_data = extract_json(
+                            sentiment_response
+                        )
 
-            # ------------------------------------------
-            # DYNAMIC PRODUCT RECOMMENDATIONS
-            # ------------------------------------------
+                        for item in sentiment_data.get(
+                            "sentiments", []
+                        ):
 
-            st.subheader("💡 AI Product Recommendations")
+                            label = str(
+                                item.get("sentiment", "")
+                            ).strip().capitalize()
 
-            with st.spinner(
-                "Generating product recommendations..."
-            ):
+                            if label in sentiment_counts:
+                                sentiment_counts[label] += 1
 
-                recommendations = call_groq(
-                    """
-                    You are a senior product improvement analyst.
+                    st.bar_chart(sentiment_counts)
 
-                    Analyze the supplied customer memories.
-
-                    Identify:
-                    1. Recurring problems.
-                    2. Root causes when supported by evidence.
-                    3. Practical product improvements.
-                    4. Priority of each improvement.
-
-                    Never invent customer complaints.
-                    Clearly distinguish evidence from assumptions.
-                    """,
-                    (
-                        "Analyze these customer memories:\n\n"
-                        + "\n\n".join(memories[:40])
+                    st.caption(
+                        "AI-classified customer memories."
                     )
-                )
+
+                except Exception as sentiment_error:
+
+                    st.warning(
+                        f"Sentiment analysis unavailable: "
+                        f"{sentiment_error}"
+                    )
+
+                st.divider()
+
+                # PRODUCT RECOMMENDATIONS
+
+                st.subheader("💡 Product Recommendations")
+
+                with st.spinner("Generating recommendations..."):
+
+                    recommendations = ask_groq(
+                        """
+                        You are a senior product improvement analyst.
+
+                        Analyze customer memories.
+
+                        Provide:
+                        1. Major product problems
+                        2. Possible root causes
+                        3. Recommended product fixes
+                        4. Priority levels
+                        5. Customer experience improvements
+
+                        Be practical and evidence-based.
+                        Do not invent facts.
+                        """,
+                        "\n\n".join(selected_memories)
+                    )
 
                 st.markdown(recommendations)
 
-    except json.JSONDecodeError:
+        except Exception as e:
 
-        st.error(
-            "Groq returned an invalid sentiment format. "
-            "Please refresh analytics and retry."
-        )
+            st.error(f"Analytics error: {e}")
 
-    except Exception as e:
-
-        st.error(
-            f"Analytics error: {e}"
-        )
+            with st.expander("Technical Error Details"):
+                st.code(traceback.format_exc())
 
 
 # ==================================================
@@ -635,7 +630,12 @@ with tab4:
 
 st.divider()
 
+st.markdown("### 🧠 FeedbackMind AI")
+
 st.caption(
-    "FeedbackMind AI | Powered by Groq and Hindsight"
+    "Powered by Groq AI + Hindsight Persistent Memory"
 )
 
+st.caption(
+    "Intelligent Customer Feedback. Smarter Decisions."
+)
