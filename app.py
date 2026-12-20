@@ -50,6 +50,12 @@ MODEL = "openai/gpt-oss-120b"
 GROQ_API_KEY = get_config("GROQ_API_KEY")
 HINDSIGHT_API_KEY = get_config("HINDSIGHT_API_KEY")
 
+# Temporary debugging
+st.write("Groq key loaded:", bool(GROQ_API_KEY))
+st.write("Groq key length:", len(GROQ_API_KEY or ""))
+st.write("Hindsight key loaded:", bool(HINDSIGHT_API_KEY))
+st.write("Hindsight key length:", len(HINDSIGHT_API_KEY or ""))
+
 if not GROQ_API_KEY or not HINDSIGHT_API_KEY:
     st.error(
         "API keys are missing. Please configure "
