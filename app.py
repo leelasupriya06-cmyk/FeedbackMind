@@ -3,13 +3,13 @@ import os
 import json
 import asyncio
 import traceback
-import hashlib
 import streamlit as st
 
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from groq import Groq
 from hindsight_client import Hindsight
+
 
 # ================= CONFIGURATION =================
 
@@ -31,7 +31,7 @@ def get_config(key, default=None):
         if value is not None and str(value).strip():
             return str(value).strip()
 
-    except Exception:
+    except (FileNotFoundError, KeyError, AttributeError):
         pass
 
     value = os.getenv(key, default)
@@ -58,45 +58,6 @@ GROQ_API_KEY = get_config("GROQ_API_KEY")
 HINDSIGHT_API_KEY = get_config("HINDSIGHT_API_KEY")
 
 
-# ================= TEMPORARY KEY DIAGNOSTICS =================
-
-def key_fingerprint(key):
-    if not key:
-        return "MISSING"
-
-    return hashlib.sha256(
-        key.strip().encode()
-    ).hexdigest()[:12]
-
-
-st.write(
-    "Groq key loaded:",
-    bool(GROQ_API_KEY)
-)
-
-st.write(
-    "Groq key fingerprint:",
-    key_fingerprint(GROQ_API_KEY)
-)
-
-st.write(
-    "Groq key has surrounding whitespace:",
-    bool(GROQ_API_KEY) and GROQ_API_KEY != GROQ_API_KEY.strip()
-)
-
-st.write(
-    "Hindsight key loaded:",
-    bool(HINDSIGHT_API_KEY)
-)
-
-st.write(
-    "Hindsight key fingerprint:",
-    key_fingerprint(HINDSIGHT_API_KEY)
-)
-
-
-# ================= VALIDATE CONFIGURATION =================
-
 missing_keys = []
 
 if not GROQ_API_KEY:
@@ -112,8 +73,9 @@ if missing_keys:
     )
 
     st.info(
-        "Open Streamlit Cloud → App Settings → Secrets "
-        "and configure your API keys."
+        "On Streamlit Cloud, add the required keys "
+        "under Settings → Secrets. "
+        "For local use, add them to your .env file."
     )
 
     st.stop()
@@ -357,9 +319,7 @@ with tab1:
 
             except Exception as e:
 
-                st.error(
-                    f"Feedback processing failed: {e}"
-                )
+                st.error(f"Feedback processing failed: {e}")
 
                 with st.expander("Technical Details"):
                     st.code(traceback.format_exc())
@@ -391,9 +351,7 @@ with tab2:
 
             if not memories:
 
-                st.info(
-                    "No memories found. Submit feedback first."
-                )
+                st.info("No memories found. Submit feedback first.")
 
             else:
 
@@ -439,9 +397,7 @@ with tab2:
 
         except Exception as e:
 
-            st.error(
-                f"Could not generate insights: {e}"
-            )
+            st.error(f"Could not generate insights: {e}")
 
             with st.expander("Technical Details"):
                 st.code(traceback.format_exc())
@@ -462,10 +418,7 @@ with tab3:
 
     timeline_question = st.text_input(
         "Search remembered experiences",
-        value=(
-            "Summarize previous customer feedback "
-            "and recurring issues"
-        ),
+        value="Summarize previous customer feedback and recurring issues",
         key="timeline_question"
     )
 
@@ -498,9 +451,7 @@ with tab3:
 
         except Exception as e:
 
-            st.error(
-                f"Memory retrieval failed: {e}"
-            )
+            st.error(f"Memory retrieval failed: {e}")
 
             with st.expander("Technical Details"):
                 st.code(traceback.format_exc())
@@ -589,6 +540,7 @@ with tab4:
                 st.subheader("🔍 Recurring Issues")
 
                 issue_counts = {
+
                     "PDF Upload": sum(
                         any(
                             word in m.lower()
@@ -636,9 +588,7 @@ with tab4:
 
                 try:
 
-                    with st.spinner(
-                        "Groq AI classifying sentiment..."
-                    ):
+                    with st.spinner("Groq AI classifying sentiment..."):
 
                         sentiment_response = ask_groq(
                             """
@@ -686,7 +636,7 @@ with tab4:
                 except Exception as sentiment_error:
 
                     st.warning(
-                        "Sentiment analysis unavailable: "
+                        f"Sentiment analysis unavailable: "
                         f"{sentiment_error}"
                     )
 
